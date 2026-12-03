@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trail Treadmill</title>
+
+<style>
+  :root{--bg:#111418;--card:#1b2027;--line:#2a313b;--fg:#e8ecf1;--mut:#8b96a5;--acc:#3fb950;--warn:#f0883e;--bad:#f85149}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;padding:12px;max-width:760px;margin:auto}
+  h1{font-size:20px;margin:4px 0 10px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+  .card h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin:0 0 8px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+  button{background:#2b3440;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:9px 14px;font-size:15px;cursor:pointer}
+  button.go{background:var(--acc);color:#05220d;border-color:var(--acc);font-weight:600}
+  button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:700}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  select,input[type=number]{background:#0e1115;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:15px;width:84px}
+  select{width:auto;max-width:100%}
+  label{color:var(--mut);font-size:13px}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .stat{background:#0e1115;border-radius:8px;padding:8px;text-align:center}
+  .stat b{display:block;font-size:22px}
+  .stat span{font-size:11px;color:var(--mut);text-transform:uppercase}
+  canvas{width:100%;height:130px;background:#0e1115;border-radius:8px;display:block}
+  #log{background:#0e1115;border-radius:8px;padding:8px;height:150px;overflow:auto;font:12px/1.4 ui-monospace,monospace;color:var(--mut);white-space:pre-wrap}
+  .warn{border-color:var(--warn);color:var(--warn);font-size:13px}
+  #status{font-weight:600}
+  .big{font-size:18px;padding:12px 18px}
+</style>
+</head>
+<body>
+<h1>Trail Treadmill</h1>
+
+<div class="card warn">
+  Safety: clip on the treadmill's safety key, and know that the belt may keep running at the last speed if Bluetooth drops. This page is not a replacement for the treadmill's own stop button.
+</div>
+
+<div class="card">
+  <h2>1 · Connect</h2>
+  <div class="row">
+    <button id="connect" class="go">Connect treadmill</button>
+    <label>Protocol <select id="proto"><option value="auto">Auto</option><option value="ftms">FTMS</option><option value="fitshow">FitShow</option></select></label>
+    <label><input type="checkbox" id="all"> show all devices</label>
+  </div>
+  <div>Status: <span id="status">Not connected</span></div>
+</div>
+
+<div class="card">
+  <h2>2 · Trail</h2>
+  <div class="row">
+    <select id="demo">
+      <option value="">Demo trails…</option>
+      <option value="rolling">Rolling hills (3 km)</option>
+      <option value="intervals">Hill intervals (4 km)</option>
+      <option value="mountain">Mountain climb (5 km)</option>
+    </select>
+    <label>or GPX file <input type="file" id="gpx" accept=".gpx"></label>
+  </div>
+  <div id="trailinfo" style="color:var(--mut);font-size:13px">No trail loaded</div>
+  <canvas id="profile"></canvas>
+</div>
+
+<div class="card">
+  <h2>3 · Settings</h2>
+  <div class="row">
+    <label>Speed km/h</label>
+    <button id="spdm">−</button><b id="spdv" style="min-width:42px;text-align:center">4.0</b><button id="spdp">+</button>
+    <label>Max speed cap <input type="number" id="maxspd" value="8" step="0.5" min="1"></label>
+  </div>
+  <div class="row">
+    <label>Incline min % <input type="number" id="mininc" value="0" step="0.5"></label>
+    <label>max % <input type="number" id="maxinc" value="10" step="0.5"></label>
+    <label>multiplier <input type="number" id="mult" value="1" step="0.1" min="0" max="3"></label>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="slow"> Slow down on climbs</label>
+  </div>
+</div>
+
+<div class="card">
+  <h2>4 · Run</h2>
+  <div class="row">
+    <button id="start" class="go big" disabled>Start</button>
+    <button id="pause" disabled>Pause</button>
+    <button id="stop" class="stop big" disabled>STOP</button>
+  </div>
+  <div class="stats">
+    <div class="stat"><b id="sDist">0.00</b><span>km done</span></div>
+    <div class="stat"><b id="sTime">0:00</b><span>time</span></div>
+    <div class="stat"><b id="sGrade">–</b><span>trail grade %</span></div>
+    <div class="stat"><b id="sTSpd">–</b><span>target km/h</span></div>
+    <div class="stat"><b id="sTInc">–</b><span>target incline %</span></div>
+    <div class="stat"><b id="sLive">–</b><span>treadmill reports</span></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Log (raw Bluetooth traffic)</h2>
+  <div id="log"></div>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hex = u8 => [...u8].map(b => b.toString(16).padStart(2, '0')).join(' ');
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function log(m){ const el = $('log'); el.textContent += m + '\n'; el.scrollTop = el.scrollHeight; }
+function setStatus(m){ $('status').textContent = m; }
+
+/* ───────────── Bluetooth drivers ───────────── */
+const STEP = 10; // trail resolution in metres
+const limits = { minSpeed: 1, maxSpeed: 12, incStep: 1 };
+const meas = { speed: null, incline: null };
+let drv = null, dev = null, pollTimer = null;
+
+let wq = Promise.resolve();
+function enqueue(fn){ wq = wq.then(fn).catch(e => log('ERR ' + e.message)); return wq; }
+async function writeChar(ch, bytes, withResponse){
+  const data = new Uint8Array(bytes);
+  if (withResponse && ch.writeValueWithResponse) return ch.writeValueWithResponse(data);
+  if (ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse) return ch.writeValueWithoutResponse(data);
+  return ch.writeValue(data);
+}
+
+/* FTMS – the Bluetooth standard (service 0x1826) */
+async function makeFTMS(server){
+  const svc = await server.getPrimaryService(0x1826);
+  const cp = await svc.getCharacteristic(0x2ad9);
+  try { await cp.startNotifications();
+        cp.addEventListener('characteristicvaluechanged', e => log('CP  ← ' + hex(new Uint8Array(e.target.value.buffer)))); } catch(e){ log('CP notify: ' + e.message); }
+  try {
+    const td = await svc.getCharacteristic(0x2acd);
+    await td.startNotifications();
+    td.addEventListener('characteristicvaluechanged', e => {
+      const v = e.target.value; const flags = v.getUint16(0, true); let o = 2;
+      if (!(flags & 1)) { meas.speed = v.getUint16(o, true) / 100; o += 2; }
+      if (flags & 2) o += 2;
+      if (flags & 4) o += 3;
+      if (flags & 8) { const i = v.getInt16(o, true) / 10; meas.incline = Math.abs(i) < 100 ? i : null; }
+    });
+  } catch(e){ log('Treadmill data: ' + e.message); }
+  try { const v = await (await svc.getCharacteristic(0x2ad4)).readValue();
+        limits.minSpeed = v.getUint16(0, true) / 100; limits.maxSpeed = v.getUint16(2, true) / 100;
+        log(`Speed range ${limits.minSpeed}-${limits.maxSpeed} km/h`); } catch(e){ log('No speed range'); }
+  try { const v = await (await svc.getCharacteristic(0x2ad5)).readValue();
+        $('mininc').value = v.getInt16(0, true) / 10; $('maxinc').value = v.getInt16(2, true) / 10;
+        limits.incStep = Math.max(0.1, v.getUint16(4, true) / 10) || 0.5;
+        log(`Incline range ${$('mininc').value}-${$('maxinc').value} %`); } catch(e){ log('No incline range – set it manually'); }
+  const w = b => enqueue(() => { log('→ ' + hex(b)); return writeChar(cp, b, true); });
+  let lastS = null, lastI = null;
+  w([0x00]); // request control
+  return {
+    name: 'FTMS',
+    start: () => w([0x07]),
+    pause: () => w([0x08, 0x02]),
+    stop:  () => w([0x08, 0x01]),
+    async setTarget(spd, inc){
+      if (spd !== lastS){ const s = Math.round(spd * 100); await w([0x02, s & 255, s >> 8]); lastS = spd; }
+      if (inc !== lastI){ const i = Math.round(inc * 10) & 0xffff; await w([0x03, i & 255, i >> 8]); lastI = inc; }
+    },
+    resetCache(){ lastS = lastI = null; },
+    close(){}
+  };
+}
+
+/* FitShow proprietary (service 0xFFF0 / 0xFFE0): 02 <cmd> <data…> <xor> 03 */
+async function makeFitShow(server){
+  let svc;
+  for (const u of [0xfff0, 0xffe0]) { try { svc = await server.getPrimaryService(u); break; } catch(e){} }
+  if (!svc) throw new Error('No FitShow service (FFF0/FFE0) found');
+  const chars = await svc.getCharacteristics();
+  const nch = chars.find(c => c.properties.notify);
+  const wch = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
+  if (!nch || !wch) throw new Error('FitShow characteristics not found');
+  const frame = (cmd, data = []) => { let x = cmd; for (const b of data) x ^= b; return [0x02, cmd, ...data, x, 0x03]; };
+  let buf = [];
+  await nch.startNotifications();
+  nch.addEventListener('characteristicvaluechanged', e => {
+    buf.push(...new Uint8Array(e.target.value.buffer));
+    for (;;) {
+      const s = buf.indexOf(0x02); if (s < 0) { buf = []; return; }
+      if (s > 0) buf = buf.slice(s);
+      let end = -1;
+      for (let j = 3; j < buf.length; j++) {
+        if (buf[j] !== 0x03) continue;
+        let x = 0; for (let k = 1; k < j; k++) x ^= buf[k];
+        if (x === 0) { end = j; break; }
+      }
+      if (end < 0) { if (buf.length > 64) buf = []; return; }
+      const f = buf.slice(0, end + 1); buf = buf.slice(end + 1);
+      handle(f);
+    }
+  });
+  let lastLogged = '';
+  function handle(f){
+    const cmd = f[1], d = f.slice(2, -2);
+    const h = hex(f); if (h !== lastLogged) { log('← ' + h); lastLogged = h; }
+    if (cmd === 0x51 && d.length >= 3) { // best-effort: state, speed(0.1), incline
+      meas.speed = d[1] / 10;
+      meas.incline = d[2] > 127 ? d[2] - 256 : d[2];
+    }
+  }
+  const w = b => enqueue(() => { log('→ ' + hex(b)); return writeChar(wch, b, false); });
+  const poll = () => enqueue(() => writeChar(wch, frame(0x51), false));
+  pollTimer = setInterval(poll, 1000);
+  limits.incStep = 1;
+  return {
+    name: 'FitShow',
+    start: () => w(frame(0x53, [0x01, 0, 0, 0, 0, 0, 0, 0, 0])),
+    pause: () => w(frame(0x53, [0x06])),
+    stop:  () => w(frame(0x53, [0x03])),
+    setTarget: (spd, inc) => w(frame(0x53, [0x02, Math.round(spd * 10) & 255, Math.round(inc) & 255])),
+    resetCache(){},
+    close(){ clearInterval(pollTimer); }
+  };
+}
+
+$('connect').onclick = async () => {
+  try {
+    if (!navigator.bluetooth) { alert('Web Bluetooth is not available. Use Chrome or Edge on desktop or Android.'); return; }
+    const opts = $('all').checked
+      ? { acceptAllDevices: true, optionalServices: [0x1826, 0xfff0, 0xffe0] }
+      : { filters: [{ services: [0x1826] }, { services: [0xfff0] }, { services: [0xffe0] }, { namePrefix: 'FS-' }],
+          optionalServices: [0x1826, 0xfff0, 0xffe0] };
+    dev = await navigator.bluetooth.requestDevice(opts);
+    dev.addEventListener('gattserverdisconnected', () => {
+      if (drv) drv.close(); drv = null; S.active = false; S.runId++;
+      setStatus('DISCONNECTED – belt may still be running, use the treadmill’s own stop!');
+      log('Disconnected'); refreshButtons();
+    });
+    setStatus('Connecting…');
+    const server = await dev.gatt.connect();
+    const want = $('proto').value;
+    if (want === 'ftms') drv = await makeFTMS(server);
+    else if (want === 'fitshow') drv = await makeFitShow(server);
+    else { try { drv = await makeFTMS(server); } catch(e){ log('No FTMS (' + e.message + '), trying FitShow'); drv = await makeFitShow(server); } }
+    setStatus('Connected · ' + dev.name + ' · ' + drv.name);
+    log('Protocol: ' + drv.name);
+    refreshButtons();
+  } catch (e) { setStatus('Connect failed: ' + e.message); log('ERR ' + e.message); }
+};
+
+/* ───────────── Trails ───────────── */
+function trailFromGrade(name, total, g){
+  const ele = [0];
+  for (let d = STEP; d <= total; d += STEP) ele.push(ele[ele.length - 1] + g(d) * STEP / 100);
+  return { name, ele, total };
+}
+const DEMOS = {
+  rolling:   () => trailFromGrade('Rolling hills', 3000, d => 1 + 5 * Math.sin(2 * Math.PI * d / 700) + 2 * Math.sin(2 * Math.PI * d / 230)),
+  intervals: () => trailFromGrade('Hill intervals', 4000, d => (d % 400) < 200 ? 0 : 8),
+  mountain:  () => trailFromGrade('Mountain climb', 5000, d => Math.max(1, 5 + 4 * Math.sin(2 * Math.PI * d / 500)))
+};
+const rad = x => x * Math.PI / 180;
+function hav(a, b){
+  const R = 6371000, dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function loadGPX(text, name){
+  const xml = new DOMParser().parseFromString(text, 'text/xml');
+  let pts = [...xml.querySelectorAll('trkpt')];
+  if (!pts.length) pts = [...xml.querySelectorAll('rtept')];
+  const P = pts.map(p => ({ lat: +p.getAttribute('lat'), lon: +p.getAttribute('lon'),
+                            ele: parseFloat(p.querySelector('ele')?.textContent) }))
+               .filter(p => isFinite(p.lat) && isFinite(p.lon) && isFinite(p.ele));
+  if (P.length < 2) throw new Error('This GPX has no elevation data');
+  const cd = [0];
+  for (let i = 1; i < P.length; i++) cd.push(cd[i - 1] + hav(P[i - 1], P[i]));
+  const total = cd[cd.length - 1];
+  if (total < 100) throw new Error('Trail is shorter than 100 m');
+  const n = Math.floor(total / STEP) + 1, raw = []; let j = 0;
+  for (let k = 0; k < n; k++) {
+    const d = k * STEP;
+    while (j < cd.length - 2 && cd[j + 1] < d) j++;
+    const span = (cd[j + 1] - cd[j]) || 1;
+    const t = clamp((d - cd[j]) / span, 0, 1);
+    raw.push(P[j].ele + (P[j + 1].ele - P[j].ele) * t);
+  }
+  const R = 3, ele = raw.map((_, i) => { let s = 0, c = 0;
+    for (let k = i - R; k <= i + R; k++) if (k >= 0 && k < raw.length) { s += raw[k]; c++; } return s / c; });
+  return { name, ele, total: (ele.length - 1) * STEP };
+}
+function eleAt(d){
+  const T = S.trail, i = clamp(d / STEP, 0, T.ele.length - 1), a = Math.floor(i), b = Math.min(a + 1, T.ele.length - 1);
+  return T.ele[a] + (T.ele[b] - T.ele[a]) * (i - a);
+}
+function gradeAt(d){ // look slightly ahead because incline motors are slow
+  const a = Math.min(d + 10, S.trail.total - 40), w = 40;
+  return (eleAt(a + w) - eleAt(Math.max(0, a))) / (w + Math.min(0, a)) * 100;
+}
+function setTrail(t){
+  S.trail = t; S.dist = 0; S.t = 0;
+  let up = 0, mx = -99;
+  for (let i = 1; i < t.ele.length; i++) { const dz = t.ele[i] - t.ele[i - 1]; if (dz > 0) up += dz; }
+  for (let d = 0; d < t.total - 50; d += 20) mx = Math.max(mx, gradeAt(d));
+  $('trailinfo').textContent = `${t.name}: ${(t.total / 1000).toFixed(2)} km · +${Math.round(up)} m climbing · steepest ≈ ${mx.toFixed(1)} %`;
+  refreshButtons(); drawProfile();
+}
+$('demo').onchange = e => { if (e.target.value) setTrail(DEMOS[e.target.value]()); };
+$('gpx').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { setTrail(loadGPX(await f.text(), f.name.replace(/\.gpx$/i, ''))); } catch (err) { alert(err.message); }
+};
+function drawProfile(){
+  const c = $('profile'), r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  c.width = r.width * dpr; c.height = r.height * dpr;
+  const x = c.getContext('2d'); x.scale(dpr, dpr);
+  const W = r.width, H = r.height;
+  if (!S.trail) return;
+  const { ele, total } = S.trail;
+  let mn = Infinity, mx = -Infinity; for (const e of ele) { if (e < mn) mn = e; if (e > mx) mx = e; }
+  const span = Math.max(mx - mn, 10);
+  const X = d => d / total * W, Y = e => H - 6 - (e - mn) / span * (H - 16);
+  x.beginPath(); x.moveTo(0, H);
+  ele.forEach((e, i) => x.lineTo(X(i * STEP), Y(e)));
+  x.lineTo(W, H); x.closePath(); x.fillStyle = 'rgba(63,185,80,.25)'; x.fill();
+  x.beginPath(); ele.forEach((e, i) => i ? x.lineTo(X(i * STEP), Y(e)) : x.moveTo(0, Y(e)));
+  x.strokeStyle = '#3fb950'; x.lineWidth = 2; x.stroke();
+  const px = X(S.dist); x.fillStyle = '#f0883e'; x.fillRect(px - 1, 0, 2, H);
+  x.beginPath(); x.arc(px, Y(eleAt(S.dist)), 5, 0, 7); x.fill();
+}
+addEventListener('resize', drawProfile);
+
+/* ───────────── Run session ───────────── */
+const S = { trail: null, active: false, paused: false, busy: false, finished: false, dist: 0, t: 0, last: 0,
+            baseSpeed: 4, lastS: null, lastI: null, lastSendAt: 0, runId: 0, tgtI: 0, tgtS: 0, grade: 0 };
+
+function targets(){
+  const cap = Math.min(limits.maxSpeed, +$('maxspd').value || limits.maxSpeed);
+  const g = S.finished ? 0 : gradeAt(S.dist);
+  const step = limits.incStep || 1;
+  let inc = Math.round(g * (+$('mult').value || 0) / step) * step;
+  inc = clamp(inc, +$('mininc').value, +$('maxinc').value);
+  let spd = S.baseSpeed;
+  if ($('slow').checked && g > 0) spd *= 1 - Math.min(0.03 * g, 0.4);
+  spd = Math.round(clamp(spd, limits.minSpeed, cap) * 10) / 10;
+  if (S.finished) spd = Math.min(spd, 4);
+  return { g, inc, spd };
+}
+function apply(force){
+  if (!drv) return;
+  const { g, inc, spd } = targets();
+  S.grade = g; S.tgtI = inc; S.tgtS = spd;
+  const now = performance.now();
+  if (force || ((inc !== S.lastI || spd !== S.lastS) && now - S.lastSendAt > 2000)) {
+    drv.setTarget(spd, inc); S.lastI = inc; S.lastS = spd; S.lastSendAt = now;
+  }
+}
+async function startRun(){
+  if (!drv || !S.trail || S.busy) return;
+  const id = ++S.runId; S.busy = true; S.finished = false;
+  if (!S.paused) { S.dist = 0; S.t = 0; }
+  S.lastS = S.lastI = null; drv.resetCache();
+  setStatus('Starting – wait for the belt countdown…'); refreshButtons();
+  await drv.start(); await sleep(5000);
+  if (id !== S.runId) return;
+  S.busy = false; S.active = true; S.paused = false; S.last = performance.now();
+  apply(true); setStatus('Running · ' + S.trail.name); refreshButtons();
+}
+async function pauseRun(){
+  if (!drv) return;
+  if (S.active && !S.paused) { S.paused = true; await drv.pause(); setStatus('Paused'); $('pause').textContent = 'Resume'; }
+  else if (S.paused) { $('pause').textContent = 'Pause'; startRun(); }
+  refreshButtons();
+}
+async function stopRun(){
+  S.runId++; S.active = false; S.paused = false; S.busy = false; S.finished = false; $('pause').textContent = 'Pause';
+  if (drv) { try { await drv.setTarget(Math.max(limits.minSpeed, Math.min(S.lastS || 3, 3)), 0); await sleep(400); await drv.stop(); } catch(e){ log('ERR ' + e.message); } }
+  setStatus('Stopped'); refreshButtons();
+}
+function finish(){
+  S.finished = true; S.dist = S.trail.total; apply(true);
+  setStatus('Trail complete – cooling down. Press STOP when finished.');
+}
+$('start').onclick = startRun; $('pause').onclick = pauseRun; $('stop').onclick = stopRun;
+function bumpSpeed(d){
+  S.baseSpeed = Math.round(clamp(S.baseSpeed + d, limits.minSpeed, Math.min(limits.maxSpeed, +$('maxspd').value || 99)) * 10) / 10;
+  $('spdv').textContent = S.baseSpeed.toFixed(1);
+  if (S.active && !S.paused) apply(true);
+}
+$('spdm').onclick = () => bumpSpeed(-0.5); $('spdp').onclick = () => bumpSpeed(0.5);
+function refreshButtons(){
+  $('start').disabled = !(drv && S.trail) || S.busy || (S.active && !S.paused);
+  $('pause').disabled = !(S.active || S.paused);
+  $('stop').disabled = !drv;
+}
+
+setInterval(() => {
+  const now = performance.now();
+  if (S.active && !S.paused && !S.finished) {
+    const dt = (now - S.last) / 1000; S.last = now; S.t += dt;
+    const v = (meas.speed != null && meas.speed > 0 && meas.speed < 25) ? meas.speed : (S.lastS || 0);
+    S.dist += v / 3.6 * dt;
+    if (S.dist >= S.trail.total) finish(); else apply(false);
+  } else S.last = now;
+  render();
+}, 500);
+
+function render(){
+  $('sDist').textContent = (S.dist / 1000).toFixed(2);
+  const m = Math.floor(S.t / 60), s = Math.floor(S.t % 60);
+  $('sTime').textContent = m + ':' + String(s).padStart(2, '0');
+  const on = S.trail && (S.active || S.paused);
+  $('sGrade').textContent = on ? S.grade.toFixed(1) : '–';
+  $('sTSpd').textContent = on ? S.tgtS.toFixed(1) : '–';
+  $('sTInc').textContent = on ? S.tgtI.toFixed(1) : '–';
+  $('sLive').textContent = meas.speed != null ? meas.speed.toFixed(1) + ' / ' + (meas.incline ?? '–') + '%' : '–';
+  drawProfile();
+}
+$('spdv').textContent = S.baseSpeed.toFixed(1);
+refreshButtons();
+</script>
+<script>
+/* PWA: offline support + keep the screen awake while connected */
+let wakeLock = null;
+async function keepAwake(){
+  try { if ('wakeLock' in navigator && !wakeLock) {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  } } catch (e) {}
+}
+document.getElementById('connect').addEventListener('click', keepAwake);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && typeof drv !== 'undefined' && drv) keepAwake(); });
+</script>
+</body>
+</html>
